@@ -305,15 +305,30 @@ export const shipmentRepository = {
     }),
 
   markCreated: async (shopifyOrderId: string, shipment: { id: number; code: string; status?: string | null }) =>
-    await prisma.shipmentRecord.update({
-      where: { shopifyOrderId },
-      data: {
-        accurateShipmentId: shipment.id,
-        accurateShipmentCode: shipment.code,
-        plannedShipmentCode: shipment.code,
-        accurateStatus: shipment.status ?? 'CREATED',
-        lastError: null
-      }
+    await prisma.$transaction(async (tx) => {
+      const record = await tx.shipmentRecord.update({
+        where: { shopifyOrderId },
+        data: {
+          accurateShipmentId: shipment.id,
+          accurateShipmentCode: shipment.code,
+          plannedShipmentCode: shipment.code,
+          accurateStatus: shipment.status ?? 'CREATED',
+          lastError: null
+        }
+      });
+      // Persist the queue entry with the shipment checkpoint. A worker may stop
+      // before Shopify fulfillment completes, so queueing afterwards can strand it.
+      // Preserve any existing Odoo state or linked sale on retries.
+      await tx.shipmentRecord.updateMany({
+        where: { id: record.id, odooSyncStatus: null, odooSaleOrderId: null },
+        data: {
+          odooSyncStatus: 'odoo-so-pending',
+          odooLastError: null,
+          odooRetryAt: null,
+          odooSyncedAt: new Date()
+        }
+      });
+      return record;
     }),
 
   clearDeletedShipment: async (shopifyOrderId: string, reason: string) =>
